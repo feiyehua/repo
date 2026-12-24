@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Build the APT repo + website into _site/. Needs dpkg-scanpackages (dpkg-dev)."""
-import bz2, gzip, hashlib, html, json, lzma, os, re, shutil, subprocess, urllib.request
+import bz2, gzip, hashlib, html, json, lzma, re, shutil, subprocess
 from pathlib import Path
 
-BASE = "https://repo.torinz.it"
+BASE = "https://feiyehua.github.io/repo"
 ROOT = Path(__file__).parent
 OUT = ROOT / "_site"
 REPO = {
-    "Origin": "Torinz Repo",
-    "Label": "Torinz Repo",
+    "Origin": "Feiyehua’s Repo",
+    "Label": "Feiyehua’s Repo",
     "Suite": "stable",
     "Version": "1.0",
-    "Codename": "torinz",
-    "Architectures": "iphoneos-arm64",
+    "Codename": "ios",
+    "Architectures": "iphoneos-arm iphoneos-arm64",
     "Components": "main",
-    "Description": "Rootless tweaks by skfallin",
+    "Description": "iOS jailbreak packages for rootful and rootless devices",
 }
 TINT = "#4d5cf2"
 
@@ -39,8 +39,9 @@ def dump(pkgs):
 
 
 def compat(p):
-    m = re.search(r"firmware \(([^)]+)\)", p.get("Depends", ""))
-    return "iOS " + m.group(1).replace("= ", "").strip() if m else "rootless"
+    if p["Package"] == "com.icraze.boringsslcertfix":
+        return "Rootful · arm64 iOS 12+, arm64e iOS 14+" if p["Architecture"] == "iphoneos-arm" else "Rootless · iOS 14+"
+    return p["Architecture"] + " · " + p.get("Depends", "")
 
 
 def extras(p):
@@ -76,7 +77,7 @@ def depiction_json(p):
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<link rel="icon" href="/CydiaIcon.png"><style>
+<link rel="icon" href="/repo/CydiaIcon.png"><style>
 :root{{--bg:#f5f5f7;--card:#fff;--fg:#1d1d1f;--mut:#6e6e73;--acc:%s}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#000;--card:#1c1c1e;--fg:#f5f5f7;--mut:#98989d}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,system-ui,sans-serif}}
@@ -101,72 +102,74 @@ def depiction_html(p):
     src = f'<a class="btn" href="{esc(p["Homepage"])}">Source code</a>' if p.get("Homepage") else ""
     banner = f'<img class="banner" src="{x["banner"]}" alt="">' if x["banner"] else ""
     shots = "".join(f'<img src="{u}" alt="Screenshot">' for u in x["shots"])
-    md = json.dumps(x["md"]).replace("</", "<\\/")  # markdown is ours; escape only to keep the script tag intact
     body = (f'{banner}<h1>{esc(p.get("Name", p["Package"]))}</h1>'
-            f'<div class="shots">{shots}</div><div id="md"><p>{esc(p.get("Description"))}</p></div><dl>{dl}</dl>{src}'
-            '<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>'
-            f'<script>document.getElementById("md").innerHTML = marked.parse({md});</script>')
+            f'<div class="shots">{shots}</div><p>{esc(x["md"])}</p><dl>{dl}</dl>'
+            f'<a class="btn" href="{BASE}/{esc(p["Filename"])}">Download .deb</a>{src}')
     return PAGE.format(title=esc(p.get("Name", p["Package"])), body=body)
 
 
 def index_html(pkgs):
-    cards = "".join(
-        f'<a class="card" href="/depictions/{esc(p["Package"])}.html">'
-        f'<img src="{extras(p)["icon"] or "/CydiaIcon.png"}" alt=""><b>{esc(p.get("Name", p["Package"]))}</b>'
-        f'<span>{esc(p["Version"])} · {esc(compat(p))}</span><br><span>{esc(p.get("Description"))}</span></a>'
-        for p in pkgs)
-    data = [{"name": p.get("Name", p["Package"]), "meta": f'{p["Version"]} · {compat(p)}',
-             "desc": p.get("Description", ""), "url": f'/depictions/{p["Package"]}.html',
-             "icon": extras(p)["icon"] or "/CydiaIcon.png"} for p in pkgs]
-    tpl = (ROOT / "maze.html").read_text()
-    marks = {"/*PKGS*/[]": json.dumps(data).replace("</", "<\\/"),  # "</" would close the <script>
-             "<!--CARDS-->": cards, "__BASE__": BASE}
-    for mark, val in marks.items():
-        assert mark in tpl, f"maze.html lost its {mark} placeholder"
-        tpl = tpl.replace(mark, val)
-    return tpl
+    title = REPO["Origin"]
+    body = (f'<img src="CydiaIcon.png" width="68" height="68" alt=""><h1>{title}</h1>'
+            f'<p>{REPO["Description"]}</p><code>{BASE}/</code><p>'
+            f'<a class="btn" href="sileo://source/{BASE}/">Add to Sileo</a>'
+            f'<a class="btn" href="zbra://sources/add/{BASE}/">Add to Zebra</a></p>'
+            '<p>Unsigned repository · Builds have not been tested on physical devices.</p>')
+    for p in pkgs:
+        body += (f'<hr><h2>{esc(p.get("Name", p["Package"]))} · {esc(p["Version"])}</h2>'
+                 f'<b>{esc(compat(p))}</b><p>{esc(p.get("Description"))}</p>'
+                 f'<a class="btn" href="{esc(p["Filename"])}">Download .deb</a>'
+                 f'<a href="{p["Depiction"]}">Details</a>')
+    return PAGE.format(title=title, body=body)
 
 
-def github(url):
-    token = os.environ.get("GITHUB_TOKEN")  # optional; avoids the 60 requests/hour anonymous limit
-    hdr = {"Authorization": f"Bearer {token}"} if token else {}
-    return urllib.request.urlopen(urllib.request.Request(url, headers=hdr)).read()
-
-
-def fetch_releases():
-    """Download every .deb attached to a published release of the repos listed in sources.txt."""
-    repos = [l.split("#")[0].strip() for l in (ROOT / "sources.txt").read_text().splitlines()]
-    for repo in filter(None, repos):
-        for rel in json.loads(github(f"https://api.github.com/repos/{repo}/releases?per_page=100")):
-            for a in rel["assets"]:
-                dst = OUT / "debs" / a["name"]
-                if rel["draft"] or not a["name"].endswith(".deb") or dst.exists():
-                    continue
-                blob = github(a["browser_download_url"])
-                assert a.get("digest") in (None, "sha256:" + hashlib.sha256(blob).hexdigest()), f"{a['name']}: bad sha256"
-                dst.write_bytes(blob)
-                print(f"Fetched {repo} {rel['tag_name']}: {a['name']}")
+def fetch_release_packages():
+    """Fetch only reviewed release assets and check their pinned digests."""
+    for line in (ROOT / "releases.sha256").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        digest, url = line.split()
+        if not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+/releases/download/[\w.+-]+/[\w.+-]+[.]deb", url):
+            raise ValueError(f"Invalid GitHub release URL: {url}")
+        dest = OUT / "debs" / url.rsplit("/", 1)[1]
+        if dest.exists():
+            raise ValueError(f"Duplicate file: {dest.name}")
+        subprocess.run(["curl", "--proto", "=https", "-fsSL", "--retry", "3",
+                        "--max-time", "180", "-o", str(dest), url], check=True)
+        if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"SHA256 mismatch: {dest.name}")
 
 
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     (OUT / "depictions").mkdir(parents=True)
-    shutil.copytree(ROOT / "debs", OUT / "debs")
-    fetch_releases()
+    (OUT / "debs").mkdir()
+    fetch_release_packages()
     shutil.copy(ROOT / "CydiaIcon.png", OUT)
-    shutil.copytree(ROOT / "sfx", OUT / "sfx")
     if (ROOT / "tweaks").is_dir():
         shutil.copytree(ROOT / "tweaks", OUT / "tweaks")
 
     raw = subprocess.run(["dpkg-scanpackages", "-m", "debs", "/dev/null"], cwd=OUT,
                          capture_output=True, text=True, check=True).stdout
+    if not raw.strip():
+        raise ValueError("No packages found")
     pkgs = parse(raw)
+    seen = set()
     for p in pkgs:
-        assert (OUT / p["Filename"]).is_file(), p["Filename"]
-        p["Depiction"] = f"{BASE}/depictions/{p['Package']}.html"
-        p["SileoDepiction"] = f"{BASE}/depictions/{p['Package']}.json"
+        key = p["Package"], p["Architecture"], p["Version"]
+        if key in seen or not re.fullmatch(r"[a-z0-9.+-]+", p["Package"]):
+            raise ValueError(key)
+        seen.add(key)
+        assert hashlib.sha256((OUT / p["Filename"]).read_bytes()).hexdigest() == p["SHA256"]
+        if p["Package"] == "com.icraze.boringsslcertfix":
+            p["Homepage"] = "https://github.com/feiyehua/BoringSSLCertFix/tree/v1.2"
+        slug = p["Package"] + "_" + p["Architecture"]
+        p["Depiction"] = f"{BASE}/depictions/{slug}.html"
+        p["SileoDepiction"] = f"{BASE}/depictions/{slug}.json"
         p["Icon"] = extras(p)["icon"] or f"{BASE}/CydiaIcon.png"
 
+    if len(pkgs) != len(list((OUT / "debs").glob("*.deb"))):
+        raise ValueError("Some packages were omitted from the APT index")
     data = dump(pkgs).encode()
     files = {"Packages": data, "Packages.gz": gzip.compress(data), "Packages.bz2": bz2.compress(data),
              "Packages.xz": lzma.compress(data)}
@@ -180,15 +183,14 @@ def main():
     (OUT / "Release").write_text(release)
 
     latest = {}
-    for p in pkgs:  # dpkg-scanpackages -m lists every version; pages show the newest
-        cur = latest.get(p["Package"])
+    for p in pkgs:
+        slug = p["Package"] + "_" + p["Architecture"]
+        cur = latest.get(slug)
         if not cur or subprocess.run(["dpkg", "--compare-versions", p["Version"], "gt", cur["Version"]]).returncode == 0:
-            latest[p["Package"]] = p
-    for d in (ROOT / "tweaks").glob("*/"):  # catch folder names that match no package
-        assert d.name in latest, f"tweaks/{d.name} matches no package in debs/ or releases"
-    for p in latest.values():
-        (OUT / "depictions" / f"{p['Package']}.json").write_text(json.dumps(depiction_json(p), indent=2))
-        (OUT / "depictions" / f"{p['Package']}.html").write_text(depiction_html(p))
+            latest[slug] = p
+    for slug, p in latest.items():
+        (OUT / "depictions" / f"{slug}.json").write_text(json.dumps(depiction_json(p), indent=2))
+        (OUT / "depictions" / f"{slug}.html").write_text(depiction_html(p))
     (OUT / "index.html").write_text(index_html(sorted(latest.values(), key=lambda p: p.get("Name", ""))))
 
     # self-check: re-parse what we wrote
