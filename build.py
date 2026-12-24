@@ -12,7 +12,7 @@ REPO = {
     "Suite": "stable",
     "Version": "1.0",
     "Codename": "ios",
-    "Architectures": "iphoneos-arm iphoneos-arm64",
+    "Architectures": "iphoneos-arm iphoneos-arm64 iphoneos-arm64e",
     "Components": "main",
     "Description": "iOS jailbreak packages for rootful and rootless devices",
 }
@@ -41,6 +41,9 @@ def dump(pkgs):
 def compat(p):
     if p["Package"] == "com.icraze.boringsslcertfix":
         return "Rootful · arm64 iOS 12+, arm64e iOS 14+" if p["Architecture"] == "iphoneos-arm" else "Rootless · iOS 14+"
+    if p["Package"] == "wiki.qaq.ighostvt":
+        layout = {"iphoneos-arm64": "Rootless", "iphoneos-arm64e": "RootHide"}[p["Architecture"]]
+        return f"{layout} · iOS 15+ · tmux control mode"
     return p["Architecture"] + " · " + p.get("Depends", "")
 
 
@@ -163,6 +166,8 @@ def main():
         assert hashlib.sha256((OUT / p["Filename"]).read_bytes()).hexdigest() == p["SHA256"]
         if p["Package"] == "com.icraze.boringsslcertfix":
             p["Homepage"] = "https://github.com/feiyehua/BoringSSLCertFix/tree/v1.2"
+        if p["Package"] == "wiki.qaq.ighostvt" and p["Version"] == "1.7.0-462":
+            p["Homepage"] = "https://github.com/feiyehua/iGhostVT/tree/7e8ba39c43450fcc94072fb344c08be1b50b9270"
         slug = p["Package"] + "_" + p["Architecture"]
         p["Depiction"] = f"{BASE}/depictions/{slug}.html"
         p["SileoDepiction"] = f"{BASE}/depictions/{slug}.json"
