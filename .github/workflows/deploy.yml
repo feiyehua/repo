@@ -18,26 +18,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check for pending releases
+      - name: Discover releases and verify packages
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            deployed=$(curl -fsS https://feiyehua.github.io/repo/revision.txt || true)
-            if [[ "$deployed" == "$GITHUB_SHA" ]]; then
-              echo "Already deployed $deployed"
-              exit 0
-            fi
-          fi
-          python3 build.py --check >> "$GITHUB_OUTPUT"
-      - name: Verify release assets and build indexes
-        if: steps.check.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 build.py
-          echo "$GITHUB_SHA" > _site/revision.txt
+        run: python3 build.py
       - uses: actions/upload-pages-artifact@v4
         if: steps.check.outputs.ready == 'true'
         with:
