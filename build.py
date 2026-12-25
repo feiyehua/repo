@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the APT repo + website into _site/. Needs dpkg-scanpackages (dpkg-dev)."""
-import bz2, gzip, hashlib, html, json, lzma, re, shutil, subprocess
+import bz2, gzip, hashlib, html, json, lzma, re, shutil, subprocess, sys
 from pathlib import Path
 
 BASE = "https://feiyehua.github.io/repo"
@@ -44,6 +44,8 @@ def compat(p):
     if p["Package"] == "wiki.qaq.ighostvt":
         layout = {"iphoneos-arm64": "Rootless", "iphoneos-arm64e": "RootHide"}[p["Architecture"]]
         return f"{layout} · iOS 15+ · tmux control mode"
+    if p["Package"] == "dev.joshrad.sidecar-touch-tweak":
+        return "Rootless · iPadOS · Sidecar with macOS 27"
     return p["Architecture"] + " · " + p.get("Depends", "")
 
 
@@ -126,28 +128,86 @@ def index_html(pkgs):
     return PAGE.format(title=title, body=body)
 
 
+def download(url):
+    return subprocess.check_output(["curl", "--proto", "=https", "-fsSL", "--retry", "3",
+                                    "--max-time", "180", url])
+
+
+def fetch_package(digest, url):
+    if not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+/releases/download/[\w.+-]+/[\w.+-]+[.]deb", url):
+        raise ValueError(f"Invalid GitHub release URL: {url}")
+    dest = OUT / "debs" / url.rsplit("/", 1)[1]
+    if dest.exists():
+        raise ValueError(f"Duplicate file: {dest.name}")
+    data = download(url)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"SHA256 mismatch: {dest.name}")
+    dest.write_bytes(data)
+    return dest
+
+
+def approvals():
+    for line in (ROOT / "approved-releases.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            repo, tag, commit, package, arch = line.split()
+            yield repo, tag, commit, package, arch
+
+
+def check_releases():
+    for repo, tag, *_ in approvals():
+        tags = subprocess.check_output([
+            "gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100",
+            "--jq", ".[] | select(.draft == false and .prerelease == false) | .tag_name"
+        ], text=True).splitlines()
+        if tag not in tags:
+            print(f"Waiting for {repo} {tag}. Keeping the current site.", file=sys.stderr)
+            return
+    print("ready=true")
+
+
+def fetch_approved_release(repo, tag, commit, package, arch):
+    if not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag):
+        raise ValueError(f"Invalid version tag: {tag}")
+    def api(path):
+        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+
+    source = f"https://github.com/{repo}"
+    if api(f"commits/{tag}")["sha"] != commit:
+        raise ValueError(f"Unapproved commit for {repo} {tag}")
+    release = api(f"releases/tags/{tag}")
+    if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
+        raise ValueError(f"Expected a stable release for {repo} {tag}")
+    version = tag[1:]
+    name = f"{package}_{version}_{arch}.deb"
+    base = f"{source}/releases/download/{tag}"
+    assets = {a["name"]: a["digest"] for a in release["assets"]}
+    sums = download(f"{base}/SHA256SUMS")
+    if assets["SHA256SUMS"] != "sha256:" + hashlib.sha256(sums).hexdigest():
+        raise ValueError(f"Invalid checksum file for {repo} {tag}")
+    matches = [line.split()[0] for line in sums.decode().splitlines()
+               if re.fullmatch(r"[0-9a-f]{64}  " + re.escape(name), line)]
+    if len(matches) != 1 or assets[name] != "sha256:" + matches[0]:
+        raise ValueError(f"Invalid release checksum for {name}")
+    dest = fetch_package(matches[0], f"{base}/{name}")
+    metadata = parse(subprocess.check_output(["dpkg-deb", "-f", dest], text=True))[0]
+    if (metadata["Package"], metadata["Version"], metadata["Architecture"]) != (package, version, arch):
+        raise ValueError(f"Unexpected package metadata for {name}")
+    return f"debs/{name}", f"{source}/tree/{commit}"
+
+
 def fetch_release_packages():
-    """Fetch only reviewed release assets and check their pinned digests."""
     for line in (ROOT / "releases.sha256").read_text().splitlines():
-        if not line or line.startswith("#"):
-            continue
-        digest, url = line.split()
-        if not re.fullmatch(r"https://github[.]com/[\w.-]+/[\w.-]+/releases/download/[\w.+-]+/[\w.+-]+[.]deb", url):
-            raise ValueError(f"Invalid GitHub release URL: {url}")
-        dest = OUT / "debs" / url.rsplit("/", 1)[1]
-        if dest.exists():
-            raise ValueError(f"Duplicate file: {dest.name}")
-        subprocess.run(["curl", "--proto", "=https", "-fsSL", "--retry", "3",
-                        "--max-time", "180", "-o", str(dest), url], check=True)
-        if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
-            raise ValueError(f"SHA256 mismatch: {dest.name}")
+        if line and not line.startswith("#"):
+            fetch_package(*line.split())
+    return dict(fetch_approved_release(*entry) for entry in approvals())
+
 
 
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     (OUT / "depictions").mkdir(parents=True)
     (OUT / "debs").mkdir()
-    fetch_release_packages()
+    sources = fetch_release_packages()
     shutil.copy(ROOT / "CydiaIcon.png", OUT)
     if (ROOT / "tweaks").is_dir():
         shutil.copytree(ROOT / "tweaks", OUT / "tweaks")
@@ -168,6 +228,8 @@ def main():
             p["Homepage"] = "https://github.com/feiyehua/BoringSSLCertFix/tree/v1.2"
         if p["Package"] == "wiki.qaq.ighostvt" and p["Version"] == "1.7.0-462":
             p["Homepage"] = "https://github.com/feiyehua/iGhostVT/tree/7e8ba39c43450fcc94072fb344c08be1b50b9270"
+        if p["Filename"] in sources:
+            p["Homepage"] = sources[p["Filename"]]
         slug = p["Package"] + "_" + p["Architecture"]
         p["Depiction"] = f"{BASE}/depictions/{slug}.html"
         p["SileoDepiction"] = f"{BASE}/depictions/{slug}.json"
@@ -204,4 +266,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--check"]:
+        check_releases()
+    else:
+        main()
