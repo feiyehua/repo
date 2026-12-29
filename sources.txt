@@ -4,3 +4,4 @@ https://github.com/feiyehua/sidecar-touch-backport
 https://github.com/feiyehua/sep-ssh-key
 https://github.com/feiyehua/openssl-ios
 https://github.com/feiyehua/openssh-portable-ios
+https://github.com/feiyehua/AppSync
