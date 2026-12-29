@@ -6,3 +6,4 @@ https://github.com/feiyehua/openssl-ios
 https://github.com/feiyehua/openssh-portable-ios
 https://github.com/feiyehua/AppSync
 https://github.com/fastfetch-cli/fastfetch
+https://github.com/feiyehua/bind9
