@@ -1,0 +1,4 @@
+# Only repositories listed in sources.txt are queried.
+["fastfetch-cli/fastfetch"]
+package_glob = "fastfetch_*_iphoneos-arm64.deb"
+checksum_name = "SHA256SUMS.txt"

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Build the APT repo + website into _site/. Needs dpkg-scanpackages (dpkg-dev)."""
+import tomllib
+from fnmatch import fnmatchcase
 import bz2, gzip, hashlib, html, json, lzma, re, os, shutil, subprocess
 from pathlib import Path
 
@@ -126,7 +128,19 @@ def download(url):
                                     "--max-time", "180", url])
 
 
+def select_release(batch, *, package_glob="*.deb", checksum_name="SHA256SUMS"):
+    for release in batch:
+        if release["draft"] or release["prerelease"]:
+            continue
+        packages = [a for a in release["assets"]
+                    if a["name"].endswith(".deb") and fnmatchcase(a["name"], package_glob)]
+        if packages:
+            return {**release, "packages": packages, "checksum_name": checksum_name}
+
+
 def releases():
+    with (ROOT / "source-rules.toml").open("rb") as f:
+        rules = tomllib.load(f)
     for url in (ROOT / "sources.txt").read_text().splitlines():
         url = url.strip().rstrip("/")
         if not url:
@@ -139,8 +153,7 @@ def releases():
             batch = json.loads(subprocess.check_output([
                 "gh", "api", f"repos/{repo}/releases?per_page=100&page={page}"
             ]))
-            release = next((r for r in batch if not r["draft"] and not r["prerelease"]
-                            and any(a["name"].endswith(".deb") for a in r["assets"])), None)
+            release = select_release(batch, **rules.get(repo, {}))
             if release:
                 yield release
                 break
@@ -161,16 +174,16 @@ def fetch_release_packages(releases):
     sources = {}
     for release in releases:
         assets = {a["name"]: a for a in release["assets"]}
-        sums = verified_asset(assets["SHA256SUMS"]).decode().splitlines()
-        for name, asset in assets.items():
-            if not name.endswith(".deb"):
-                continue
+        checksum_name = release["checksum_name"]
+        sums = verified_asset(assets[checksum_name]).decode().splitlines()
+        for asset in release["packages"]:
+            name = asset["name"]
             if not re.fullmatch(r"[a-zA-Z0-9_.+~-]+[.]deb", name) or name in sources:
                 raise ValueError(f"Invalid or duplicate package filename: {name}")
             data = verified_asset(asset)
             digest = hashlib.sha256(data).hexdigest()
             if not any(line.split() in ([digest, name], [digest, "*" + name]) for line in sums):
-                raise ValueError(f"SHA256SUMS mismatch for {name}")
+                raise ValueError(f"{checksum_name} mismatch for {name}")
             (OUT / "debs" / name).write_bytes(data)
             sources[name] = release["html_url"]
     return sources
@@ -182,7 +195,7 @@ def main():
         current = parse(download(f"{BASE}/Packages").decode())
         live = {(Path(p["Filename"]).name, "sha256:" + p["SHA256"], p.get("Homepage")) for p in current}
         wanted = {(a["name"], a["digest"], r["html_url"]) for r in selected
-                  for a in r["assets"] if a["name"].endswith(".deb")}
+                  for a in r["packages"]}
         if live == wanted:
             print("No new packages")
             return
