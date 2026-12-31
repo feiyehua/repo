@@ -8,3 +8,4 @@ https://github.com/feiyehua/AppSync
 https://github.com/fastfetch-cli/fastfetch
 https://github.com/feiyehua/bind9
 https://github.com/feiyehua/UIDEmulator
+https://github.com/feiyehua/HealthSync
